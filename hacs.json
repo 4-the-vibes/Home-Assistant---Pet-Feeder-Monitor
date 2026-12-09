@@ -1,0 +1,8 @@
+{
+  "name": "Cat Feeder Monitor",
+  "content": "custom_components",
+  "homeassistant": "2024.1.0",
+  "codeowners": [
+    "4-the-vibes"
+  ]
+}
