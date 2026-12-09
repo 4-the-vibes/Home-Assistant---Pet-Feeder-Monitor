@@ -1,0 +1,11 @@
+{
+  "domain": "cat_feeder_monitor",
+  "name": "Cat Feeder Monitor",
+  "version": "0.1.0",
+  "documentation": "http://172.16.35.100:3001/gitea-admin-630906a0/cat-feeder-monitor",
+  "issue_tracker": "http://172.16.35.100:3001/gitea-admin-630906a0/cat-feeder-monitor/issues",
+  "requirements": [],
+  "codeowners": [],
+  "config_flow": false,
+  "iot_class": "local_push"
+}
