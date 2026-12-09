@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Cat Feeder Monitor",
+        "description": "The Aqara C1 feeder is found automatically through Zigbee2MQTT. Optionally enter the feeder's Zigbee2MQTT friendly name (for example `Aqara C1 Pet Feeder`) to pin discovery to that device. Leave blank for auto-detection.",
+        "data": {
+          "device": "Feeder name (optional)"
+        }
+      }
+    }
+  }
+}

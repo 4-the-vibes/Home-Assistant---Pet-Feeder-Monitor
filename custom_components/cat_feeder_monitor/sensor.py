@@ -41,8 +41,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-import voluptuous as vol
-
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     EVENT_STATE_CHANGED,
     STATE_UNKNOWN,
@@ -51,9 +50,9 @@ from homeassistant.const import (
 )
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import storage as store_helper
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers import event as event_helper
 from homeassistant.util import dt as dt_util
 
@@ -63,12 +62,16 @@ from .const import (
     CONF_DEVICE,
     CONF_TIME_ZONE,
     DEFAULT_DEBOUNCE,
+    DEVICE_ID,
+    DEVICE_NAME,
     DOMAIN,
+    MANUFACTURER,
     MARK_PORTIONS,
     MARK_PORTION_WEIGHT,
     MARK_SIZE,
     MARK_SOURCE,
     MARK_WEIGHT_DAY,
+    MODEL,
     SOURCE_VALUES,
     STATE_NONE,
     STORE_KEY,
@@ -76,20 +79,6 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-PLATFORM_SCHEMA = vol.Schema(
-    {
-        vol.Optional("platform"): str,  # injected by the platform loader
-        # Z2M friendly name or an entity-id prefix, e.g. "Aqara C1 Pet Feeder"
-        # or "aqara_c1_pet_feeder". Omit to auto-detect.
-        vol.Optional(CONF_DEVICE): str,
-        # IANA timezone used for the "since 12am" boundary. Defaults to the
-        # Home Assistant configured timezone.
-        vol.Optional(CONF_TIME_ZONE): str,
-        # Merge window (seconds) for feeding bursts.
-        vol.Optional(CONF_DEBOUNCE, default=DEFAULT_DEBOUNCE): vol.Coerce(float),
-    }
-)
 
 
 def _slug(value: str) -> str:
@@ -366,8 +355,9 @@ class BaseFeederSensor(Entity):
     _attr_should_poll = False
     _attr_has_entity_name = False
 
-    def __init__(self, monitor: FeederMonitor) -> None:
+    def __init__(self, monitor: FeederMonitor, device_info: DeviceInfo) -> None:
         self._monitor = monitor
+        self._attr_device_info = device_info
         monitor.sensors.append(self)
 
     @property
@@ -544,51 +534,83 @@ def _discover_entities(hass: HomeAssistant, hint: Optional[str]) -> Optional[dic
 
 async def async_setup_platform(
     hass: HomeAssistant,
-    config: ConfigType,
+    config: dict,
     async_add_entities: AddEntitiesCallback,
     discovery_info: Any = None,
 ) -> None:
-    cfg = PLATFORM_SCHEMA(config)
-    time_zone = cfg.get(CONF_TIME_ZONE) or hass.config.time_zone
-    if time_zone is None:
-        time_zone = "UTC"
+    """Deprecated: the YAML platform setup is no longer supported.
+
+    The integration is configured from the UI (Settings → Devices &
+    Services → Add Integration → Cat Feeder Monitor).
+    """
+    _LOGGER.error(
+        "YAML setup of cat_feeder_monitor (a 'sensor: - platform: "
+        "cat_feeder_monitor' block) is no longer supported. Remove it from "
+        "configuration.yaml and add 'Cat Feeder Monitor' via Settings → "
+        "Devices & Services → Add Integration."
+    )
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the Cat Feeder Monitor sensors from a config entry."""
+    device_hint = (entry.data.get(CONF_DEVICE) or "").strip() or None
+    time_zone = entry.options.get(CONF_TIME_ZONE) or hass.config.time_zone or "UTC"
+    debounce = float(entry.options.get(CONF_DEBOUNCE, DEFAULT_DEBOUNCE))
 
     stored = await store_helper.Store(hass, STORE_VERSION, STORE_KEY).async_load()
 
-    entities = _discover_entities(hass, cfg.get(CONF_DEVICE))
+    entities = _discover_entities(hass, device_hint)
     if entities is None:
-        return  # logged above
+        _LOGGER.error(
+            "Could not find the Aqara C1 feeder entities from Zigbee2MQTT. "
+            "Make sure the feeder is paired to Zigbee2MQTT and add the "
+            "integration again once it is."
+        )
+        return
 
     monitor = FeederMonitor(
         hass=hass,
         entities=entities,
         stored=stored,
         time_zone=time_zone,
-        debounce_seconds=cfg.get(CONF_DEBOUNCE),
+        debounce_seconds=debounce,
     )
-    hass.data[DOMAIN] = monitor
+    hass.data[DOMAIN][entry.entry_id] = monitor
 
     await monitor.startup_recovery()
 
+    device_info = DeviceInfo(
+        identifiers={(DOMAIN, DEVICE_ID)},
+        name=DEVICE_NAME,
+        manufacturer=MANUFACTURER,
+        model=MODEL,
+    )
     sensors = [
-        LastFeedsSensor(monitor),
-        FeedsTodaySensor(monitor),
-        Feeds24hSensor(monitor),
-        GramsTodaySensor(monitor),
-        Grams24hSensor(monitor),
-        TotalFeedsSensor(monitor),
+        LastFeedsSensor(monitor, device_info),
+        FeedsTodaySensor(monitor, device_info),
+        Feeds24hSensor(monitor, device_info),
+        GramsTodaySensor(monitor, device_info),
+        Grams24hSensor(monitor, device_info),
+        TotalFeedsSensor(monitor, device_info),
     ]
     monitor.sensors = sensors
 
     monitor.start_listening()
+    entry.async_on_unload(monitor.stop_listening)
 
-    async def _periodic_refresh(_now: datetime) -> None:
+    def _periodic_refresh(_now: datetime) -> None:
         # Keeps the "today"/"24h" windows correct across midnight and
         # across quiet periods without feedings.
         for sensor in monitor.sensors:
             sensor.schedule_update_ha_state()
 
-    event_helper.async_track_time_interval(hass, _periodic_refresh, timedelta(minutes=5))
+    entry.async_on_unload(
+        event_helper.async_track_time_interval(hass, _periodic_refresh, timedelta(minutes=5))
+    )
 
     async_add_entities(sensors)
-    _LOGGER.info("Cat Feeder Monitor sensors added")
+    _LOGGER.info("Cat Feeder Monitor sensors added for entry %s", entry.entry_id)

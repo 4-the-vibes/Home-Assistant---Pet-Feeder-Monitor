@@ -30,3 +30,9 @@ DEFAULT_DEBOUNCE = 120.0
 # Retention for the event log.
 MAX_EVENTS = 5000
 MAX_AGE_DAYS = 90
+
+# Device under which the sensors are registered.
+DEVICE_ID = "cat_feeder_c1"
+DEVICE_NAME = "Cat Feeder"
+MANUFACTURER = "Aqara"
+MODEL = "C1 Pet Feeder"

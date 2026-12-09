@@ -44,27 +44,20 @@ manually: clone the repository and copy the
 `custom_components/cat_feeder_monitor` folder into your HA `custom_components`
 directory.
 
-Add to `configuration.yaml`:
+Restart Home Assistant, then add the integration from the UI:
+**Settings → Devices & Services → Add Integration → Cat Feeder Monitor**.
+There is nothing to configure — the feeder is discovered automatically from
+Zigbee2MQTT — but if you have more than one feeder you can enter the feeder's
+Z2M friendly name (e.g. `Aqara C1 Pet Feeder`) to pin discovery to it.
+Leave the field blank for auto-detection.
 
-```yaml
-sensor:
-  - platform: cat_feeder_monitor
-```
+> The integration is configured through the UI config flow. The old YAML
+> `sensor: - platform: cat_feeder_monitor` block is no longer used; remove it
+> if it is still present.
 
-Restart Home Assistant. The feeder entities are auto-discovered; the
-discovered mapping is logged (`custom_components.cat_feeder_monitor`).
-
-Optional platform options:
-
-```yaml
-sensor:
-  - platform: cat_feeder_monitor
-    device: "Aqara C1 Pet Feeder"      # friendly name or entity-id prefix;
-                                        # omit for auto-detection
-    time_zone: "America/Regina"        # IANA zone for the 12am boundary;
-                                        # defaults to HA's configured zone
-    debounce_seconds: 120              # merge window for one feeding
-```
+Once added, the entry appears under **Settings → Devices & Services →
+Integrations** (grouped under a **Cat Feeder** device, manufacturer Aqara,
+model C1 Pet Feeder) and the six sensors are created on that device.
 
 ## Notes and limitations
 

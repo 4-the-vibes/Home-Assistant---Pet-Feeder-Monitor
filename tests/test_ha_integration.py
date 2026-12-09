@@ -1,4 +1,4 @@
-"""Integration test: run the platform against a real HA core state machine.
+"""Integration tests: config flow + entry setup against a real HA core.
 
 Requires: pip install homeassistant pytest pytest-asyncio
 Run from the repo root:  python -m pytest tests/test_ha_integration.py -v
@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "custom_components"))
 from cat_feeder_monitor.const import DOMAIN  # noqa: E402
 
 TIME_ZONE = "America/Regina"  # UTC-6, no DST
+DEVICE_HINT = "Aqara C1 Pet Feeder"
 
 SRC = "sensor.aqara_c1_pet_feeder_feeding_source"
 SIZE = "sensor.aqara_c1_pet_feeder_feeding_size"
@@ -30,6 +31,15 @@ PORTION_W = "number.aqara_c1_pet_feeder_portion_weight"
 MODE = "select.aqara_c1_pet_feeder_mode"
 SCHEDULE = "sensor.aqara_c1_pet_feeder_schedule"
 
+MONITOR_ENTITIES = (
+    "sensor.cat_feeder_last_feeds",
+    "sensor.cat_feeder_feeds_today",
+    "sensor.cat_feeder_feeds_24h",
+    "sensor.cat_feeder_grams_today",
+    "sensor.cat_feeder_grams_24h",
+    "sensor.cat_feeder_total_feeds",
+)
+
 DEBOUNCE = 0.5
 
 
@@ -38,18 +48,14 @@ async def hass(tmp_path):
     """Boot a minimal real HA core."""
     from homeassistant.core import HomeAssistant
 
-    # Make the component importable as custom_components.cat_feeder_monitor.
+    # Make the component importable at the real custom-component path.
     custom = tmp_path / "custom_components"
     custom.mkdir()
-    src_pkg = REPO_ROOT  # flat layout: the repo root is the component
+    src_pkg = os.path.join(REPO_ROOT, "custom_components", "cat_feeder_monitor")
     dst_pkg = custom / "cat_feeder_monitor"
     if dst_pkg.exists():
         shutil.rmtree(dst_pkg)
-    shutil.copytree(
-        src_pkg,
-        dst_pkg,
-        ignore=shutil.ignore_patterns("tests", "__pycache__", "conftest.py", "pytest.ini"),
-    )
+    shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns("__pycache__"))
 
     hass = HomeAssistant(str(tmp_path))
     hass.config.config_dir = str(tmp_path)
@@ -61,11 +67,14 @@ async def hass(tmp_path):
         hass.config_entries = ConfigEntries(hass, {})
     await hass.async_start()
 
-    # Initialize the integration loader cache (custom component discovery).
+    # Initialize the integration loader cache and the registries the
+    # entity platform touches during setup (always loaded in real HA).
     from homeassistant import loader as ha_loader
+    from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
     ha_loader.async_setup(hass)
+    await dr.async_load(hass)
     await er.async_load(hass)
     await hass.async_block_till_done()
 
@@ -86,32 +95,42 @@ async def _seed(hass):
     )
 
 
-async def _setup(hass):
-    from homeassistant.setup import async_setup_component
+async def _new_entry(hass, device_hint: str = ""):
+    """Build a config entry the same shape the config flow creates."""
+    from homeassistant.config_entries import ConfigEntry
 
-    assert await async_setup_component(
-        hass,
-        "sensor",
-        {
-            "sensor": [
-                {"platform": "cat_feeder_monitor", "debounce_seconds": DEBOUNCE}
-            ]
-        },
+    return ConfigEntry(
+        data={"device": device_hint},
+        version=1,
+        domain=DOMAIN,
+        title="Cat Feeder Monitor",
+        source="user",
+        options={"debounce_seconds": DEBOUNCE},
+        unique_id=None,
+        discovery_keys={},
+        subentries_data={},
+        minor_version=1,
     )
+
+
+async def _setup_entry(hass, device_hint: str = ""):
+    """Add + set up a config entry (what the UI flow results in)."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    entry = await _new_entry(hass, device_hint)
+    await hass.config_entries.async_add(entry)  # adds AND sets up
     await hass.async_block_till_done()
-    return hass
+    assert entry.state is ConfigEntryState.LOADED, f"entry state: {entry.state}"
+    return entry
+
+
+async def _monitor(hass, entry):
+    return hass.data[DOMAIN][entry.entry_id]
 
 
 async def _settle(hass, seconds=0.3):
     await asyncio.sleep(seconds)
     await hass.async_block_till_done()
-
-
-async def _get_monitor(hass, entity_id: str = "sensor.cat_feeder_last_feeds"):
-    assert hass.states.get(entity_id) is not None, f"{entity_id} missing"
-    monitor = hass.data[DOMAIN]
-    assert monitor is not None
-    return monitor
 
 
 def _midnight_epoch() -> float:
@@ -125,19 +144,56 @@ def _midnight_epoch() -> float:
 # ----------------------------------------------------------------------
 # tests
 # ----------------------------------------------------------------------
-async def test_entity_ids_and_initial_state(hass):
+async def test_config_flow_creates_entry_and_sets_up(hass):
+    """The UI config flow creates an entry, which sets up the sensors."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.data_entry_flow import FlowResultType
+
     await _seed(hass)
-    await _setup(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "user"}, data={}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    entries = hass.config_entries.async_entries(DOMAIN)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.source == "user"
+
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    for eid in MONITOR_ENTITIES:
+        assert hass.states.get(eid) is not None, f"missing {eid}"
+
+
+async def test_device_and_entry_association(hass):
+    """Sensors register under a device tied to the config entry."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    await _seed(hass)
+    entry = await _setup_entry(hass)
     await _settle(hass)
 
-    for eid in (
-        "sensor.cat_feeder_last_feeds",
-        "sensor.cat_feeder_feeds_today",
-        "sensor.cat_feeder_feeds_24h",
-        "sensor.cat_feeder_grams_today",
-        "sensor.cat_feeder_grams_24h",
-        "sensor.cat_feeder_total_feeds",
-    ):
+    dev_reg = dr.async_get(hass)  # sync in this core
+    device = dev_reg.async_get_device(identifiers={(DOMAIN, "cat_feeder_c1")})
+    assert device is not None, "device not created"
+    assert device.manufacturer == "Aqara"
+
+    ent_reg = er.async_get(hass)  # sync in this core
+    for eid in MONITOR_ENTITIES:
+        reg = ent_reg.async_get(eid)
+        assert reg is not None, f"{eid} not registered"
+        assert reg.device_id == device.id, f"{eid} not on the device"
+        assert reg.config_entry_id == entry.entry_id, f"{eid} not on the entry"
+
+
+async def test_entity_ids_and_initial_state(hass):
+    await _seed(hass)
+    entry = await _setup_entry(hass)
+    await _settle(hass)
+
+    for eid in MONITOR_ENTITIES:
         assert hass.states.get(eid) is not None, f"missing {eid}"
 
     assert hass.states.get("sensor.cat_feeder_last_feeds").state == "none"
@@ -148,7 +204,7 @@ async def test_entity_ids_and_initial_state(hass):
 
 async def test_single_feeding(hass):
     await _seed(hass)
-    await _setup(hass)
+    entry = await _setup_entry(hass)
     await _settle(hass)
 
     # A manual feeding: source changes, then the counters follow.
@@ -177,7 +233,7 @@ async def test_single_feeding(hass):
 async def test_consecutive_identical_feeding_counted(hass):
     """Same source+size as before, only counters increment: still a feeding."""
     await _seed(hass)
-    await _setup(hass)
+    entry = await _setup_entry(hass)
     await _settle(hass)
 
     hass.states.async_set(SRC, "manual")
@@ -198,7 +254,7 @@ async def test_consecutive_identical_feeding_counted(hass):
 async def test_counter_reset_not_counted(hass):
     """Midnight counter rollover (2 -> 0) must not be a feeding."""
     await _seed(hass)
-    await _setup(hass)
+    entry = await _setup_entry(hass)
     await _settle(hass)
 
     hass.states.async_set(SRC, "manual")
@@ -215,12 +271,12 @@ async def test_counter_reset_not_counted(hass):
 
 async def test_today_and_24h_windows(hass):
     await _seed(hass)
-    await _setup(hass)
+    entry = await _setup_entry(hass)
     await _settle(hass)
 
     from cat_feeder_monitor import feederlog
 
-    monitor = hass.data[DOMAIN]
+    monitor = await _monitor(hass, entry)
     assert monitor is not None
 
     mid = _midnight_epoch()
@@ -243,7 +299,7 @@ async def test_today_and_24h_windows(hass):
 async def test_persistence_and_startup_recovery(hass, tmp_path):
     """Events survive restarts; a change during downtime is recovered."""
     await _seed(hass)
-    await _setup(hass)
+    entry = await _setup_entry(hass)
     await _settle(hass)
 
     hass.states.async_set(SRC, "manual")
@@ -260,14 +316,14 @@ async def test_persistence_and_startup_recovery(hass, tmp_path):
 
     # Simulate HA going down: stop the live listener so the next
     # (downtime) changes are not seen by it.
-    hass.data[DOMAIN].stop_listening()
+    (await _monitor(hass, entry)).stop_listening()
 
     # Simulate a feeding happening while HA was down: counters went up.
     hass.states.async_set(PORTIONS, "4")
     hass.states.async_set(SRC, "schedule")
     await _settle(hass)
 
-    # Re-run platform setup (as on restart) against the existing store.
+    # Re-run setup (as on restart) against the existing store.
     from homeassistant.helpers import storage
 
     from cat_feeder_monitor import sensor as cfm
